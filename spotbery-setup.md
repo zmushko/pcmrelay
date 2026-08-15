@@ -77,7 +77,7 @@ sudo nmcli radio wifi off          # avoid two legs in the same subnet
 ip route                           # default must go via eth0
 ```
 
-**2.2. Check PMTUD.** With some ISPs (mine: Vatan Telecom, TR) full-size
+**2.2. Check PMTUD.** With some residential ISPs (mine included) full-size
 packets from the CDN are silently dropped:
 
 ```bash
