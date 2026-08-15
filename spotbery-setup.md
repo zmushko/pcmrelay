@@ -14,7 +14,7 @@ Grado SR80x.
 
 Last verified against the running deployment on 2026-08-15:
 
-| | |
+| Component | Version |
 |---|---|
 | OS | Raspberry Pi OS Lite 64-bit, Debian 13 (trixie) |
 | Kernel | 6.18.34+rpt-rpi-v8 |
