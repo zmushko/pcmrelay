@@ -87,7 +87,10 @@ docker run --rm -v "$PWD":/src -w /src librespot-xbuild make cross
 The relay takes over the FIFO librespot already writes to; SoX moves to a
 new one. Only one path changes in the SoX unit.
 
-`/etc/systemd/system/pcmrelay.service` — see [contrib/pcmrelay.service](contrib/pcmrelay.service).
+`contrib/` holds the units as actually deployed — [pcmrelay.service](contrib/pcmrelay.service),
+and, for the consumer side, [spotsox.service](contrib/spotsox.service) plus
+its [/etc/default/spotsox](contrib/default-spotsox). A full from-scratch
+build of the whole Pi is in [spotbery-setup.md](spotbery-setup.md).
 
 In the SoX unit change the input path:
 

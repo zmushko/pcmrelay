@@ -26,7 +26,7 @@ RuntimeDirectoryPreserve=yes
 ExecStart=/usr/local/bin/pcmrelay \
     -i /run/spotpipe/fifo \
     -o /run/spotpipe/out \
-    -r 44100 -c 2 -P 262144 -R 8
+    -r 44100 -c 2 -P 262144 -R 0
 Restart=always
 RestartSec=1
 CPUSchedulingPolicy=fifo

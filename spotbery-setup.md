@@ -9,8 +9,21 @@ Spotify Connect → librespot (pipe, S16, 44.1 kHz)
     → ALSA hw    → USB DAC
 ```
 
-Tested on: RPi4 4GB, Raspberry Pi OS Lite (Bookworm, 64-bit), SMSL SU-1
-(AK4493S / XMOS XU-316), Topping L30II, Grado SR80x.
+Hardware: RPi4 4GB, SMSL SU-1 (AK4493S / XMOS XU-316), Topping L30II,
+Grado SR80x.
+
+Last verified against the running deployment on 2026-08-15:
+
+| | |
+|---|---|
+| OS | Raspberry Pi OS Lite 64-bit, Debian 13 (trixie) |
+| Kernel | 6.18.34+rpt-rpi-v8 |
+| raspotify | 0.48.2~librespot.v0.8.0 (librespot 0.8.0) |
+| sox | 14.4.2 |
+| pcmrelay | static aarch64 build of this repo |
+
+Originally built on Bookworm; everything below still applies unchanged on
+trixie except where noted.
 
 ---
 
@@ -182,9 +195,12 @@ sudo apt install -y sox
 
 # building pcmrelay
 sudo apt install -y build-essential
-gcc -O2 -Wall -Wextra -o pcmrelay pcmrelay.c
-sudo install -m 755 pcmrelay /usr/local/bin/pcmrelay
+make && sudo make install          # -> /usr/local/bin/pcmrelay
 ```
+
+The deployed binary is actually the **static aarch64 cross-build** (`make
+cross` on the workstation, then `scp`) — it does not care which Debian
+release the Pi runs. Building natively on the Pi works equally well.
 
 Find your card's name and make sure it accepts the target format:
 
@@ -220,29 +236,52 @@ opened O_RDWR — the writer may come and go, EOF never happens.
 ```bash
 sudo tee /etc/systemd/system/pcmrelay.service > /dev/null <<'EOF'
 [Unit]
-Description=pcmrelay gap-filling PCM relay
+Description=pcmrelay (gap-filling PCM relay: librespot -> SoX)
+# Ordering is cosmetic: O_RDWR fifo handling makes any start order safe.
+Before=spotsox.service raspotify.service
 
 [Service]
 User=spotsox
 Group=audio
+# mkfifo(0660) in C is masked by umask; keep group write for raspotify.
 UMask=0007
+# Shared with spotsox.service; Preserve avoids cleanup races between the two.
 RuntimeDirectory=spotpipe
 RuntimeDirectoryPreserve=yes
-ExecStart=/usr/local/bin/pcmrelay -i /run/spotpipe/in -o /run/spotpipe/out
-CPUSchedulingPolicy=fifo
-CPUSchedulingPriority=46
-CPUAffinity=2
+ExecStart=/usr/local/bin/pcmrelay \
+    -i /run/spotpipe/fifo \
+    -o /run/spotpipe/out \
+    -r 44100 -c 2 -P 262144 -R 0
 Restart=always
 RestartSec=1
+CPUSchedulingPolicy=fifo
+CPUSchedulingPriority=44
+CPUAffinity=3
 
 [Install]
 WantedBy=multi-user.target
 EOF
 ```
 
-`UMask=0007` is mandatory: the fifos are created as 0660 through the
-umask; without it raspotify's dynamic user (a member of the audio group)
-cannot write into IN.
+Also in [contrib/pcmrelay.service](contrib/pcmrelay.service).
+
+Notes on the values:
+
+- **`-i /run/spotpipe/fifo`** — the relay takes over the path librespot
+  already writes to (`LIBRESPOT_DEVICE`, §7); sox is the one that moves,
+  to `/run/spotpipe/out`. The two names must agree in three places: this
+  unit, `/etc/raspotify/conf`, and the sox command line.
+- **`-R 0`** — no edge ramps, i.e. bit-perfect passthrough. This is what
+  runs here: the fade in/out is a de-clicking nicety, and with `-P 262144`
+  the reserve is deep enough that the seams land in silence anyway. Use
+  `-R 8` if you do hear steps at the gap edges.
+- **CPU 3, priority 44** — one core below sox (CPU 2, priority 45), so the
+  consumer always preempts the producer, and neither shares a core with
+  xhci on CPU 0 or eth0 on CPU 1 (§3.2).
+- **`UMask=0007`** — the fifos are created 0660 through the umask, which
+  is what lets a non-root librespot reach IN via the `audio` group. Keep
+  it: current raspotify happens to run librespot as root (§9), but that
+  is its packaging decision, not a guarantee.
 
 Telemetry:
 
@@ -260,21 +299,41 @@ measured safety margin.
 ## 6. SoX
 
 ```bash
+The filter arguments live in a separate file, so that switching phase /
+bandwidth / target rate is one edit plus a restart, with the alternatives
+parked as comments:
+
+```bash
+sudo tee /etc/default/spotsox > /dev/null <<'EOF'
+# rate args: phase (-L/-M/-I), bandwidth (-b 74..99.7), target rate
+# see README for the theory
+SOX_RATE_ARGS="-v -L -b 99.7 705600"
+#SOX_RATE_ARGS="-v -M -b 99.0 705600"
+#SOX_RATE_ARGS="-v -I -b 99.5 705600"
+EOF
+```
+
+**The quoting is not optional** — see §9. A value with spaces and no
+quotes silently becomes empty, and sox then starts with a bare `rate` and
+no target, which fails in a way that does not obviously point back here.
+
+```bash
 sudo tee /etc/systemd/system/spotsox.service > /dev/null <<'EOF'
 [Unit]
-Description=SoX upsampler (pcmrelay -> USB DAC)
-Requires=pcmrelay.service
-After=pcmrelay.service
+Description=SoX upsampler (librespot pipe -> SU-1)
+Before=raspotify.service
 
 [Service]
 User=spotsox
 Group=audio
-ExecStart=/usr/bin/sox -q --input-buffer 32768 --buffer 65536 \
-  -t raw -r 44100 -b 16 -c 2 -e signed -L /run/spotpipe/out \
-  -t alsa hw:CARD=AUDIO,DEV=0 rate -v -L -b 99.7 705600
+EnvironmentFile=/etc/default/spotsox
+RuntimeDirectory=spotpipe
+RuntimeDirectoryPreserve=yes
 CPUSchedulingPolicy=fifo
 CPUSchedulingPriority=45
 CPUAffinity=2
+ExecStartPre=/bin/sh -c 'test -p /run/spotpipe/out || mkfifo -m 660 /run/spotpipe/out'
+ExecStart=/bin/sh -c 'exec sox -q --input-buffer 16384 --buffer 65536 -t raw -r 44100 -b 16 -c 2 -e signed -L /run/spotpipe/out -t alsa hw:CARD=AUDIO,DEV=0 rate $SOX_RATE_ARGS'
 Restart=always
 RestartSec=1
 
@@ -283,9 +342,24 @@ WantedBy=multi-user.target
 EOF
 ```
 
-Arguments go straight into `ExecStart`, no `sh -c` and no
-`EnvironmentFile` — that way `/proc/PID/cmdline` always matches the unit
-(see §9, pitfalls).
+Also in [contrib/spotsox.service](contrib/spotsox.service) and
+[contrib/default-spotsox](contrib/default-spotsox).
+
+Notes on the values:
+
+- **`sh -c` + `exec`** is what makes `$SOX_RATE_ARGS` split into separate
+  words at all — systemd does not word-split variables inside `ExecStart`.
+  `exec` keeps the pid, so `Restart=` still tracks sox itself and
+  `/proc/PID/cmdline` still shows the real arguments.
+- **`ExecStartPre` creating OUT** is belt-and-braces: pcmrelay creates
+  both fifos itself, but this makes spotsox independent of start order.
+- **`--input-buffer 16384`** (≈93 ms at 44.1/S16/stereo). Smaller than
+  the earlier 32768/65536 — sox slurps input in gulps, and a smaller gulp
+  means a shorter minimum reaction to whatever pcmrelay just wrote. The
+  65536 variant is parked as a comment in the deployed unit.
+- **No `Requires=pcmrelay.service`** — deliberately. pcmrelay opens both
+  fifos `O_RDWR`, so no component can EOF another one, and every ordering
+  edge here is cosmetic.
 
 ### About the filter
 
@@ -321,7 +395,7 @@ occurrence wins):
 LIBRESPOT_NAME="Rega"                     # the name in Spotify Connect
 LIBRESPOT_BITRATE=320
 LIBRESPOT_BACKEND=pipe
-LIBRESPOT_DEVICE=/run/spotpipe/in
+LIBRESPOT_DEVICE=/run/spotpipe/fifo      # must match pcmrelay -i
 LIBRESPOT_FORMAT=S16
 LIBRESPOT_VOLUME_CTRL=fixed
 LIBRESPOT_INITIAL_VOLUME=100
@@ -343,12 +417,17 @@ sudo systemctl edit raspotify
 
 ```ini
 [Unit]
-Requires=pcmrelay.service
-After=pcmrelay.service
+Requires=spotsox.service
+After=spotsox.service
 
 [Service]
 ReadWritePaths=/run/spotpipe
 ```
+
+`ReadWritePaths` is the load-bearing line: the stock unit ships
+`ProtectSystem=strict`, so without it librespot cannot open the fifo no
+matter who owns it. The `Requires=spotsox.service` edge pulls the whole
+chain up when Spotify Connect wakes the player.
 
 ---
 
@@ -365,9 +444,27 @@ The device appears in Spotify Connect. Start a track and check:
 
 ```bash
 cat /proc/asound/AUDIO/pcm0p/sub0/hw_params
-#   format: S32_LE   rate: 705600   ← the chain is up
 top -p $(pgrep -x sox)                          # ~15–20% of one core
 journalctl -u spotsox -f                        # silence = no under-runs
+```
+
+What a healthy chain looks like here:
+
+```
+access: RW_INTERLEAVED
+format: S32_LE
+channels: 2
+rate: 705600 (705600/1)
+period_size: 8192
+buffer_size: 65536
+```
+
+Check that the three processes really landed on the cores you assigned —
+`CPUAffinity` is silently ignored if the unit failed to apply it:
+
+```bash
+ps -o user,pid,psr,pri,comm -p $(pgrep -x librespot) $(pgrep -x sox) $(pgrep -x pcmrelay)
+# sox on psr 2, pcmrelay on psr 3
 ```
 
 Track switching should be seamless: the old track plays out the reserve
@@ -383,19 +480,34 @@ and gives way to the new one with no pauses and no clicks.
   `tr '\0' ' ' < /proc/$(pgrep -x sox)/cmdline`.
 - **`EnvironmentFile` is not a shell script.** Values with spaces need
   quotes, and quotes/apostrophes **inside comments** break the file's
-  parsing — the variable silently becomes empty. Better not to use it at
-  all: arguments belong in ExecStart.
+  parsing — the variable silently becomes empty and the service starts
+  with a truncated command line. Worse, systemd does **not** word-split a
+  variable used in `ExecStart`, so `rate $SOX_RATE_ARGS` arrives as one
+  giant argv entry; that is the reason spotsox goes through
+  `/bin/sh -c 'exec sox … '` (§6). If you do not need runtime-switchable
+  arguments, skip the whole mechanism and write them into `ExecStart`
+  literally, as pcmrelay does.
 - **Duplicate keys in `/etc/raspotify/conf`:** the last occurrence wins.
   Prepending "your" lines at the top does not override the defaults below.
 - **`PrivateTmp=yes` in raspotify:** its `/tmp` is private — files written
   by onevent scripts disappear into it. Use `/run/spotpipe`.
-- **Raspotify uses `DynamicUser`** — there is no permanent `raspotify`
-  user in the system; fifo access is solved with the `audio` group plus
-  UMask.
+- **Do not assume who librespot runs as.** Older raspotify used
+  `DynamicUser=yes` — no permanent user in the system, fifo access solved
+  with the `audio` group plus `UMask=0007`. 0.48.2 ships `DynamicUser=no`
+  and librespot runs as **root**, which papers over any permission
+  mistake. Check with `ps -o user= -p $(pgrep -x librespot)` before
+  concluding that your permissions are correct — they may simply not be
+  being tested.
 - **The governor via cmdline.txt does not work** on RPi OS (see §3.1).
 - **`-G` (guard) is a global sox option, not an option of the `rate`
   effect:** it belongs before `-t raw`; inside `rate` it triggers a usage
   error and a crash.
+- **`min_level=0` right after a pcmrelay restart is not a starvation.**
+  The relay samples `FIONREAD(OUT)` once per loop, and the very first
+  sample happens before it has written anything — on a cold start the
+  pipe is legitimately empty. The number only becomes meaningful once
+  music has been playing for a while; if pcmrelay is restarted *under* a
+  running sox, the pipe survives and the first sample is already non-zero.
 
 ---
 

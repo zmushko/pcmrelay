@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Andrey Zmushko
+#
+# Install as /etc/default/spotsox — read by contrib/spotsox.service.
+#
+# NOT a shell script: systemd parses this itself. A value containing
+# spaces MUST be quoted, or the variable silently ends up empty and sox
+# starts with a bare `rate` and no target. Apostrophes and quotes inside
+# comments can break parsing of the whole file too — keep comments plain.
+
+# rate args: phase (-L/-M/-I), bandwidth (-b 74..99.7), target rate
+SOX_RATE_ARGS="-v -L -b 99.7 705600"
+
+# Measured real-time ceilings on an RPi4 @1500 MHz for 44.1k -> 705.6k:
+# linear -L up to -b 99.7, intermediate -I up to 99.5, minimum -M up to
+# 99.0. Above the ceiling sox cannot keep up at all: it consumes input at
+# roughly 13% of nominal and ALSA runs dry.
+#SOX_RATE_ARGS="-v -M -b 99.0 705600"
+#SOX_RATE_ARGS="-v -I -b 99.5 705600"
+
+# Half the target rate, four times cheaper, if you run out of CPU:
+#SOX_RATE_ARGS="-v -L -b 99.7 352800"

@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Andrey Zmushko
+#
+# The consumer side of the chain as deployed in spotbery: SoX reads the
+# OUT fifo pcmrelay keeps topped up and upsamples 44.1k -> 705.6k into an
+# SMSL SU-1 over USB. Pairs with contrib/default-spotsox.
+#
+# No Requires=/After=pcmrelay.service on purpose: pcmrelay holds both
+# fifos O_RDWR, so no component can EOF another and start order is free.
+
+[Unit]
+Description=SoX upsampler (librespot pipe -> SU-1)
+Before=raspotify.service
+
+[Service]
+User=spotsox
+Group=audio
+# Filter args live here so phase/bandwidth/rate can be switched without
+# editing the unit. Quote values with spaces — see README/setup guide.
+EnvironmentFile=/etc/default/spotsox
+RuntimeDirectory=spotpipe
+RuntimeDirectoryPreserve=yes
+CPUSchedulingPolicy=fifo
+CPUSchedulingPriority=45
+CPUAffinity=2
+ExecStartPre=/bin/sh -c 'test -p /run/spotpipe/out || mkfifo -m 660 /run/spotpipe/out'
+# sh -c is required: systemd does not word-split $SOX_RATE_ARGS inside
+# ExecStart. exec keeps the pid, so Restart= still tracks sox itself.
+ExecStart=/bin/sh -c 'exec sox -q --input-buffer 16384 --buffer 65536 -t raw -r 44100 -b 16 -c 2 -e signed -L /run/spotpipe/out -t alsa hw:CARD=AUDIO,DEV=0 rate $SOX_RATE_ARGS'
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
