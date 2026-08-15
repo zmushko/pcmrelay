@@ -9,7 +9,7 @@ comes back — gaps are filled with digital silence, with short fade-out /
 fade-in ramps at the edges so there are no step clicks.
 
 Born for this chain on a Raspberry Pi 4 (full from-scratch deployment
-guide: [spotbery-setup.md](spotbery-setup.md), [по-русски](spotbery-setup.ru.md)):
+guide: [spotbery-setup.md](spotbery-setup.md)):
 
 ```
 librespot --backend pipe ──> IN fifo ──> pcmrelay ──> OUT fifo ──> SoX (rate 705.6k) ──> ALSA ──> USB DAC
