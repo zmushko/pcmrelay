@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Andrey Zmushko
+#
+# The unit actually running in the spotbery deployment (Raspberry Pi 4,
+# raspotify -> pcmrelay -> SoX -> ALSA). Adjust paths/user and drop into
+# /etc/systemd/system/pcmrelay.service.
+
+[Unit]
+Description=pcmrelay (gap-filling PCM relay: librespot -> SoX)
+# Ordering is cosmetic: O_RDWR fifo handling makes any start order safe.
+Before=spotsox.service raspotify.service
+
+[Service]
+User=spotsox
+Group=audio
+# mkfifo(0660) in C is masked by umask; keep group write for raspotify.
+UMask=0007
+# Shared with spotsox.service; Preserve avoids cleanup races between the two.
+RuntimeDirectory=spotpipe
+RuntimeDirectoryPreserve=yes
+# Arguments live here, literally — no sh -c and, deliberately, no
+# EnvironmentFile. EnvironmentFile is not a shell script: values with
+# spaces need quotes, and a stray quote or apostrophe *inside a comment*
+# silently breaks parsing and leaves the variable empty. Keeping the
+# arguments in ExecStart also makes /proc/PID/cmdline match the unit.
+ExecStart=/usr/local/bin/pcmrelay \
+    -i /run/spotpipe/fifo \
+    -o /run/spotpipe/out \
+    -r 44100 -c 2 -P 262144 -R 8
+Restart=always
+RestartSec=1
+CPUSchedulingPolicy=fifo
+CPUSchedulingPriority=44
+CPUAffinity=3
+
+[Install]
+WantedBy=multi-user.target

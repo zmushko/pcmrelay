@@ -1,0 +1,5 @@
+pcmrelay
+pcmrelay-aarch64
+*.o
+* — копия.c
+pcmrelay-handoff.md
